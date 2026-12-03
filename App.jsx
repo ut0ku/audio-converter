@@ -231,6 +231,10 @@ export default function App() {
   const [authPhone, setAuthPhone] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [authCode, setAuthCode] = useState("");
+  const [authCodeVisible, setAuthCodeVisible] = useState(false);
+  const [authCodeTimer, setAuthCodeTimer] = useState(0);
+  const [authEmailConfirmed, setAuthEmailConfirmed] = useState(false);
   const [authError, setAuthError] = useState("");
   const [authPending, setAuthPending] = useState(false);
   const [accountEmail, setAccountEmail] = useState(localStorage.getItem("converter_email") || "");
@@ -260,6 +264,14 @@ export default function App() {
     window.addEventListener("scroll", updateScrollState, { passive: true });
     return () => window.removeEventListener("scroll", updateScrollState);
   }, []);
+
+  useEffect(() => {
+    if (authCodeTimer <= 0) return undefined;
+    const id = window.setInterval(() => {
+      setAuthCodeTimer((t) => (t <= 1 ? 0 : t - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [authCodeTimer > 0]);
 
   useEffect(() => {
     const track = scenarioTrackRef.current;
@@ -1183,7 +1195,23 @@ export default function App() {
               ) : (
                 <>
                   <input type="text" autoComplete="username" required placeholder="Логин" value={authLogin} onChange={(event) => setAuthLogin(event.target.value)} />
-                  <input type="email" autoComplete="email" required placeholder="Email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} />
+                  <div className="email-field">
+                    <input type="email" autoComplete="email" required placeholder="Email" value={authEmail} onChange={(event) => { setAuthEmail(event.target.value); setAuthEmailConfirmed(false); setAuthCodeVisible(false); }} />
+                    <button className="email-confirm-btn" type="button" disabled={!authEmail || authEmailConfirmed} onClick={() => { setAuthEmailConfirmed(true); setAuthCodeVisible(true); setAuthCodeTimer(30); }}>
+                      {authEmailConfirmed ? "✓" : "Подтвердить"}
+                    </button>
+                  </div>
+                  {authCodeVisible && (
+                    <div className="code-field-wrap">
+                      <div className="code-field">
+                        <input type="text" inputMode="numeric" placeholder="Код из письма" value={authCode} onChange={(event) => setAuthCode(event.target.value.replace(/\D/g, "").slice(0, 6))} />
+                        <button className="code-send-btn" type="button" disabled={authCode.length < 4} onClick={() => { setAuthCode(""); }}>Отправить</button>
+                      </div>
+                      <button className="code-resend" type="button" disabled={authCodeTimer > 0} onClick={() => setAuthCodeTimer(30)}>
+                        {authCodeTimer > 0 ? `Отправить код повторно (${authCodeTimer}с)` : "Отправить код повторно"}
+                      </button>
+                    </div>
+                  )}
                   <input type="tel" autoComplete="tel" required placeholder="Телефон" value={authPhone} onChange={(event) => setAuthPhone(formatPhone(event.target.value))} />
                   <div className="password-field">
                     <input type={showPassword ? "text" : "password"} autoComplete="new-password" required minLength={8} placeholder="Пароль (минимум 8)" value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} />
@@ -1221,6 +1249,10 @@ export default function App() {
                 setAuthPhone("");
                 setShowPassword(false);
                 setShowConfirmPassword(false);
+                setAuthCode("");
+                setAuthCodeVisible(false);
+                setAuthCodeTimer(0);
+                setAuthEmailConfirmed(false);
               }}>
                 {authMode === "login" ? "Нет аккаунта? Зарегистрироваться" : "Уже есть аккаунт? Войти"}
               </button>

@@ -2,6 +2,13 @@ import React, { useEffect, useRef, useState } from "react";
 import { api, clearAuth, saveAuth } from "./src/api.js";
 
 const formats = ["MP3", "WAV", "FLAC", "AAC", "OGG", "M4A"];
+const scenarios = [
+  { icon: "audio", title: "Для музыки и плееров", text: "Сохраните треки в MP3 или AAC для удобного прослушивания на любом устройстве." },
+  { icon: "sparkles", title: "Для монтажа и записи", text: "Выберите WAV или FLAC, когда важны качество звука и дальнейшая обработка." },
+  { icon: "shield", title: "Для отправки и хранения", text: "Подберите баланс размера и качества, чтобы делиться файлами и экономить место." },
+  { icon: "audio", title: "Для подкастов и голосовых", text: "Подготовьте выпуск или голосовую заметку в компактном формате, чтобы её было удобно отправить." },
+  { icon: "check", title: "Для рингтонов и уведомлений", text: "Обрежьте запись до нужного фрагмента и сохраните короткий звук для своего устройства." },
+];
 const navigation = [
   { label: "Конвертер", href: "#converter" },
   { label: "Возможности", href: "#features" },
@@ -207,6 +214,7 @@ export default function App() {
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
+  const [isScenarioDragging, setIsScenarioDragging] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [duration, setDuration] = useState(0);
   const [isConverting, setIsConverting] = useState(false);
@@ -232,12 +240,91 @@ export default function App() {
   const audioRef = useRef(null);
   const waveformRef = useRef(null);
   const timeLabelRef = useRef(null);
+  const scenarioTrackRef = useRef(null);
+  const scenarioMiddleGroupRef = useRef(null);
+  const scenarioDragRef = useRef(null);
+  const scenarioLoopWidthRef = useRef(0);
+  const scenarioLoopStartRef = useRef(0);
+  const scenarioMagnetTimerRef = useRef(null);
+  const scenarioMagnetReleaseTimerRef = useRef(null);
+  const scenarioOrbitFrameRef = useRef(null);
+  const scenarioMagnetizingRef = useRef(false);
+  const scenarioMomentumFrameRef = useRef(null);
+  const scenarioVelocityRef = useRef(0);
+  const scenarioAutoFrameRef = useRef(null);
+  const scenarioHoverRef = useRef(false);
 
   useEffect(() => {
     const updateScrollState = () => setScrolled(window.scrollY > 12);
     updateScrollState();
     window.addEventListener("scroll", updateScrollState, { passive: true });
     return () => window.removeEventListener("scroll", updateScrollState);
+  }, []);
+
+  useEffect(() => {
+    const track = scenarioTrackRef.current;
+    const middleGroup = scenarioMiddleGroupRef.current;
+    if (!track || !middleGroup) return undefined;
+    const updateLayout = () => {
+      const trackBounds = track.getBoundingClientRect();
+      const groupBounds = middleGroup.getBoundingClientRect();
+      const gap = Number.parseFloat(window.getComputedStyle(track).columnGap) || 0;
+      scenarioLoopWidthRef.current = groupBounds.width + gap;
+      scenarioLoopStartRef.current = groupBounds.left - trackBounds.left + track.scrollLeft;
+      track.scrollLeft = scenarioLoopStartRef.current;
+      updateScenarioOrbit();
+    };
+    const handleWheel = (event) => {
+      event.preventDefault();
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (!delta) return;
+      window.clearTimeout(scenarioMagnetTimerRef.current);
+      window.clearTimeout(scenarioMagnetReleaseTimerRef.current);
+      scenarioMagnetizingRef.current = false;
+      scenarioVelocityRef.current += delta * 0.08;
+      if (scenarioMomentumFrameRef.current === null) {
+        const tick = () => {
+          const track = scenarioTrackRef.current;
+          if (!track) { scenarioMomentumFrameRef.current = null; return; }
+          const v = scenarioVelocityRef.current;
+          if (Math.abs(v) < 0.1) {
+            scenarioVelocityRef.current = 0;
+            scenarioMomentumFrameRef.current = null;
+            return;
+          }
+          track.scrollLeft = getLoopedScenarioScroll(track.scrollLeft + v);
+          scenarioVelocityRef.current = v * 0.88;
+          scenarioMomentumFrameRef.current = window.requestAnimationFrame(tick);
+        };
+        scenarioMomentumFrameRef.current = window.requestAnimationFrame(tick);
+      }
+    };
+    track.addEventListener("wheel", handleWheel, { passive: false });
+    window.addEventListener("resize", updateLayout);
+    updateLayout();
+    const autoTick = () => {
+      const t = scenarioTrackRef.current;
+      if (t && !scenarioHoverRef.current && !scenarioDragRef.current && scenarioMomentumFrameRef.current === null && !scenarioMagnetizingRef.current) {
+        t.scrollLeft = getLoopedScenarioScroll(t.scrollLeft + 0.6);
+      }
+      scenarioAutoFrameRef.current = window.requestAnimationFrame(autoTick);
+    };
+    scenarioAutoFrameRef.current = window.requestAnimationFrame(autoTick);
+    const handleEnter = () => { scenarioHoverRef.current = true; };
+    const handleLeave = () => { scenarioHoverRef.current = false; };
+    track.addEventListener("pointerenter", handleEnter);
+    track.addEventListener("pointerleave", handleLeave);
+    return () => {
+      track.removeEventListener("wheel", handleWheel);
+      track.removeEventListener("pointerenter", handleEnter);
+      track.removeEventListener("pointerleave", handleLeave);
+      window.removeEventListener("resize", updateLayout);
+      window.clearTimeout(scenarioMagnetTimerRef.current);
+      window.clearTimeout(scenarioMagnetReleaseTimerRef.current);
+      window.cancelAnimationFrame(scenarioOrbitFrameRef.current);
+      window.cancelAnimationFrame(scenarioMomentumFrameRef.current);
+      window.cancelAnimationFrame(scenarioAutoFrameRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -369,6 +456,110 @@ export default function App() {
     const nextEnd = Math.min(duration, Math.max(Number(value), trimStart + minimumRange));
     setTrimEnd(nextEnd);
     clearPlaybackHighlight();
+  }
+
+  function startScenarioDrag(event) {
+    if (event.pointerType !== "mouse" || event.button !== 0) return;
+    event.preventDefault();
+    window.clearTimeout(scenarioMagnetTimerRef.current);
+    window.clearTimeout(scenarioMagnetReleaseTimerRef.current);
+    scenarioMagnetizingRef.current = false;
+    scenarioDragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      scrollLeft: event.currentTarget.scrollLeft,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setIsScenarioDragging(true);
+  }
+
+  function getLoopedScenarioScroll(position) {
+    const loopWidth = scenarioLoopWidthRef.current;
+    if (loopWidth <= 0) return position;
+    const offset = position - scenarioLoopStartRef.current;
+    return scenarioLoopStartRef.current + ((offset % loopWidth) + loopWidth) % loopWidth;
+  }
+
+  function moveScenarioDrag(event) {
+    const drag = scenarioDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const position = drag.scrollLeft - (event.clientX - drag.startX);
+    event.currentTarget.scrollLeft = getLoopedScenarioScroll(position);
+  }
+
+  function endScenarioDrag(event) {
+    const drag = scenarioDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    scenarioDragRef.current = null;
+    setIsScenarioDragging(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  }
+
+  function updateScenarioOrbit() {
+    const track = scenarioTrackRef.current;
+    if (!track) return;
+    const trackBounds = track.getBoundingClientRect();
+    const center = trackBounds.left + track.clientWidth / 2;
+    const halfWidth = Math.max(1, track.clientWidth / 2);
+    track.querySelectorAll(".scenario-group").forEach((group) => {
+      const groupLeft = group.getBoundingClientRect().left;
+      group.querySelectorAll(".scenario-card").forEach((card) => {
+        const cardCenter = groupLeft + card.offsetLeft + card.offsetWidth / 2;
+        const offset = Math.max(-1, Math.min(1, (cardCenter - center) / halfWidth));
+        const distance = Math.abs(offset);
+        if (distance < 0.04) {
+          card.style.removeProperty("--orbit-y");
+          card.style.removeProperty("--orbit-brightness");
+        } else {
+          const arc = distance * 5;
+          card.style.setProperty("--orbit-y", `${arc}px`);
+          card.style.setProperty("--orbit-brightness", `${1 - distance * 0.12}`);
+        }
+      });
+    });
+  }
+
+  function scheduleScenarioMagnet() {
+    const track = scenarioTrackRef.current;
+    if (!track || scenarioDragRef.current || scenarioMagnetizingRef.current) return;
+    window.clearTimeout(scenarioMagnetTimerRef.current);
+    scenarioMagnetTimerRef.current = window.setTimeout(() => {
+      const bounds = track.getBoundingClientRect();
+      const center = bounds.left + track.clientWidth / 2;
+      const cards = Array.from(track.querySelectorAll(".scenario-card"));
+      const closestCard = cards.reduce((closest, card) => {
+        const cardBounds = card.getBoundingClientRect();
+        const distance = Math.abs(cardBounds.left + cardBounds.width / 2 - center);
+        return distance < closest.distance ? { card, distance } : closest;
+      }, { card: null, distance: Number.POSITIVE_INFINITY }).card;
+      if (!closestCard) return;
+      const cardBounds = closestCard.getBoundingClientRect();
+      const offset = cardBounds.left + cardBounds.width / 2 - center;
+      if (Math.abs(offset) < 1) return;
+      scenarioMagnetizingRef.current = true;
+      track.scrollTo({
+        left: getLoopedScenarioScroll(track.scrollLeft + offset),
+        behavior: "smooth",
+      });
+      scenarioMagnetReleaseTimerRef.current = window.setTimeout(() => {
+        scenarioMagnetizingRef.current = false;
+      }, 450);
+    }, 240);
+  }
+
+  function updateScenarioCarousel() {
+    const track = scenarioTrackRef.current;
+    if (!track) return;
+    const position = getLoopedScenarioScroll(track.scrollLeft);
+    if (Math.abs(position - track.scrollLeft) > 0.5) track.scrollLeft = position;
+    if (scenarioOrbitFrameRef.current === null) {
+      scenarioOrbitFrameRef.current = window.requestAnimationFrame(() => {
+        scenarioOrbitFrameRef.current = null;
+        updateScenarioOrbit();
+      });
+    }
   }
 
   async function submitAuth(event) {
@@ -827,27 +1018,63 @@ export default function App() {
             title="Всё для работы со звуком"
             description="Конвертер собран так, чтобы подготовка аудио занимала минимум времени."
           />
-          <div className="feature-grid">
-            {[
-              { icon: "audio", title: "6 аудиоформатов", text: "Выбирайте MP3, WAV, FLAC, AAC, OGG или M4A для подходящей задачи." },
-              { icon: "sparkles", title: "Настройка битрейта", text: "Настраивайте качество звучания и размер файла под свой сценарий." },
-              { icon: "audio", title: "Waveform и предпросмотр", text: "Проверьте звуковую волну и прослушайте исходный файл перед конвертацией." },
-              { icon: "shield", title: "Один файл за раз", text: "Понятный процесс без лишних параметров и сложных экранов." },
-              { icon: "check", title: "Скачивание результата", text: "Сохраните готовый файл сразу после обработки." },
-              { icon: "lock", title: "Приватная обработка", text: "Загруженные аудиофайлы используются только для конвертации." },
-            ].map((feature, index) => (
-              <Reveal
-                as="article"
-                className="info-card feature-card"
-                key={feature.title}
-                delay={index * 0.06}
-              >
-                <span className="info-card-icon"><Icon name={feature.icon} size={21} /></span>
-                <h3>{feature.title}</h3>
-                <p>{feature.text}</p>
-              </Reveal>
-            ))}
-          </div>
+          <Reveal as="article" className="info-card feature-showcase">
+            <div className="feature-showcase-copy">
+              <span className="info-card-icon"><Icon name="audio" size={21} /></span>
+              <span className="feature-showcase-kicker">АУДИО-КОНВЕРТЕР · ПРОСТО И БЫСТРО</span>
+              <h3>Всё необходимое для работы со звуком — в одном месте</h3>
+              <p>
+                Выберите один из шести форматов — MP3, WAV, FLAC, AAC, OGG или M4A — и настройте битрейт под нужный баланс качества и размера. Прослушайте исходник, выделите нужный фрагмент на waveform и скачайте готовый файл после конвертации. Интерфейс рассчитан на работу с одним файлом за раз, а загруженное аудио используется только для подготовки результата.
+              </p>
+            </div>
+            <div className="feature-art" aria-hidden="true">
+              <svg className="feature-illustration" viewBox="0 0 520 360" fill="none">
+                <defs>
+                  <radialGradient id="feature-art-glow" cx="0" cy="0" r="1" gradientTransform="matrix(0 178 -235 0 260 180)" gradientUnits="userSpaceOnUse">
+                    <stop stopColor="var(--accent)" stopOpacity=".2" />
+                    <stop offset="1" stopColor="var(--accent)" stopOpacity="0" />
+                  </radialGradient>
+                  <linearGradient id="feature-art-wave" x1="78" y1="0" x2="444" y2="0" gradientUnits="userSpaceOnUse">
+                    <stop stopColor="var(--accent)" stopOpacity=".35" />
+                    <stop offset=".48" stopColor="var(--accent)" />
+                    <stop offset="1" stopColor="var(--accent)" stopOpacity=".5" />
+                  </linearGradient>
+                </defs>
+                <ellipse cx="260" cy="180" rx="235" ry="178" fill="url(#feature-art-glow)" />
+                <rect x="50" y="46" width="420" height="268" rx="24" fill="var(--surface-raised)" stroke="var(--border)" />
+                <circle cx="78" cy="73" r="4" fill="var(--accent)" />
+                <circle cx="93" cy="73" r="4" fill="var(--border-strong)" />
+                <circle cx="108" cy="73" r="4" fill="var(--border-strong)" />
+                <text x="134" y="77" fill="var(--muted)" fontSize="9" fontFamily="Space Mono, monospace" letterSpacing="1.4">AUDIO PREVIEW</text>
+                <rect x="80" y="103" width="360" height="116" rx="14" fill="var(--page)" opacity=".72" />
+                <rect x="226" y="111" width="139" height="100" rx="10" fill="var(--accent)" opacity=".08" />
+                <path d="M226 112V210M365 112V210" stroke="var(--accent)" strokeOpacity=".44" strokeDasharray="3 5" />
+                {[12, 21, 33, 24, 44, 58, 38, 27, 49, 68, 42, 30, 55, 74, 47, 35, 62, 82, 53, 38, 64, 46, 78, 56, 32, 60, 42, 74, 52, 35, 64, 46, 71, 40, 58, 31, 48, 25, 39, 20].map((height, index) => {
+                  const x = 94 + index * 8;
+                  return (
+                    <rect
+                      key={index}
+                      x={x}
+                      y={161 - height / 2}
+                      width="3"
+                      height={height}
+                      rx="1.5"
+                      fill="url(#feature-art-wave)"
+                      opacity={x >= 226 && x <= 365 ? 1 : 0.55}
+                    />
+                  );
+                })}
+                <rect x="80" y="239" width="74" height="34" rx="10" fill="var(--surface)" stroke="var(--border)" />
+                <text x="117" y="260" fill="var(--text)" fontSize="10" fontFamily="DM Sans, sans-serif" fontWeight="700" textAnchor="middle">MP3</text>
+                <path d="M169 256H193M188 251L193 256L188 261" stroke="var(--accent)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                <rect x="207" y="239" width="74" height="34" rx="10" fill="var(--accent-soft)" stroke="var(--accent)" strokeOpacity=".3" />
+                <text x="244" y="260" fill="var(--accent)" fontSize="10" fontFamily="DM Sans, sans-serif" fontWeight="700" textAnchor="middle">WAV</text>
+                <rect x="382" y="239" width="58" height="34" rx="10" fill="var(--surface)" stroke="var(--border)" />
+                <circle cx="401" cy="256" r="3" fill="var(--accent)" />
+                <path d="M409 256H425" stroke="var(--border-strong)" strokeWidth="2" strokeLinecap="round" />
+              </svg>
+            </div>
+          </Reveal>
         </div>
       </section>
 
@@ -856,19 +1083,40 @@ export default function App() {
           <SectionHeading
             eyebrow="Сценарии"
             title="Один конвертер — разные задачи"
-            description="Подготовьте аудио для прослушивания, монтажа или хранения в архиве."
+            description="Прокручивайте карточки колесом мыши или перетаскивайте их, чтобы подобрать сценарий."
           />
-          <div className="info-card-grid scenario-grid">
-            {[
-              { icon: "audio", title: "Для музыки и плееров", text: "Сохраните треки в MP3 или AAC для удобного прослушивания на любом устройстве." },
-              { icon: "sparkles", title: "Для монтажа и записи", text: "Выберите WAV или FLAC, когда важны качество звука и дальнейшая обработка." },
-              { icon: "shield", title: "Для отправки и хранения", text: "Подберите баланс размера и качества, чтобы делиться файлами и экономить место." },
-            ].map((scenario, index) => (
-              <Reveal as="article" className="info-card scenario-card" key={scenario.title} delay={index * 0.08}>
-                <span className="info-card-icon"><Icon name={scenario.icon} size={21} /></span>
-                <h3>{scenario.title}</h3>
-                <p>{scenario.text}</p>
-              </Reveal>
+          <div
+            ref={scenarioTrackRef}
+            className={`info-card-grid scenario-grid ${isScenarioDragging ? "is-dragging" : ""}`}
+            role="region"
+            aria-label="Сценарии использования аудиоконвертера"
+            tabIndex={0}
+            onPointerDown={startScenarioDrag}
+            onPointerMove={moveScenarioDrag}
+            onPointerUp={endScenarioDrag}
+            onPointerCancel={endScenarioDrag}
+            onScroll={updateScenarioCarousel}
+          >
+            {[0, 1, 2].map((groupIndex) => (
+              <div
+                className="scenario-group"
+                key={groupIndex}
+                ref={groupIndex === 1 ? scenarioMiddleGroupRef : undefined}
+                aria-hidden={groupIndex !== 1}
+              >
+                {scenarios.map((scenario, index) => (
+                  <Reveal
+                    as="article"
+                    className="info-card scenario-card"
+                    key={scenario.title}
+                    delay={index * 0.08}
+                  >
+                    <span className="info-card-icon"><Icon name={scenario.icon} size={21} /></span>
+                    <h3>{scenario.title}</h3>
+                    <p>{scenario.text}</p>
+                  </Reveal>
+                ))}
+              </div>
             ))}
           </div>
         </div>

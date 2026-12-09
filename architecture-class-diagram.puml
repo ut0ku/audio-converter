@@ -1,0 +1,177 @@
+@startuml AudioConverter
+title Audio Converter — клиент, сервер и база данных
+
+top to bottom direction
+skinparam packageStyle rectangle
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam nodesep 25
+skinparam ranksep 35
+skinparam noteBackgroundColor #FFFDE0
+
+package "Клиент (React)" as Client {
+  class App <<component>> {
+    -audio: File
+    -format: Format
+    -profile: Profile
+    +addAudio()
+    +convertAudio()
+    +submitAuth()
+    +loadProfile()
+  }
+
+  class ApiClient <<module>> {
+    +api(path, options)
+    +saveAuth(data)
+    +clearAuth()
+    -guestKey()
+  }
+
+  class UiComponents <<React components>> {
+    Icon
+    Reveal
+    RollingNumber
+    SectionHeading
+  }
+
+  App --> ApiClient : HTTP-запросы
+  App --> UiComponents : отображение UI
+}
+
+package "Сервер (Spring Boot)" as Server {
+  class ApiController <<REST>> {
+    auth / profile / quota
+    source / convert
+  }
+
+  class AdminController <<REST>> {
+    users / limits / email
+    stats / system
+  }
+
+  class AuthService {
+    +register()
+    +login()
+    +refresh()
+    +sendVerificationCode()
+  }
+
+  class ConversionService {
+    +convert(format, bitrate, trim)
+    +fetchSource(url)
+    +stats()
+  }
+
+  class QuotaService {
+    +status()
+    +reserve()
+    +release()
+  }
+
+  class ApiModels <<DTO records>> {
+    Auth / Profile
+    Quota / User
+    Conversion / System stats
+  }
+
+  class JdbcTemplate <<Spring JDBC>>
+  class Nginx <<reverse proxy>>
+  class JWT <<JJWT>>
+  class BCrypt <<Spring Security Crypto>>
+  class FFmpeg <<external process>>
+  class YtDlp <<external process>>
+  class PrimarySMTP <<JavaMailSender>>
+  class Mailpit <<local SMTP>>
+  class GmailSMTP <<optional provider>>
+
+  ApiController --> AuthService
+  ApiController --> ConversionService
+  ApiController --> QuotaService
+  ApiController ..> ApiModels
+
+  AdminController --> AuthService
+  AdminController --> ConversionService
+  AdminController ..> JdbcTemplate
+
+  AuthService --> JdbcTemplate
+  AuthService ..> JWT
+  AuthService ..> BCrypt
+  AuthService --> PrimarySMTP : код подтверждения
+  AuthService --> Mailpit : копия кода
+
+  ConversionService --> QuotaService
+  ConversionService --> JdbcTemplate
+  ConversionService --> FFmpeg
+  ConversionService --> YtDlp
+  QuotaService --> JdbcTemplate
+
+  PrimarySMTP ..> GmailSMTP : если настроен Gmail
+  PrimarySMTP ..> Mailpit : SMTP по умолчанию
+}
+
+package "Данные (PostgreSQL)" as Data {
+  class PostgreSQL <<database>>
+
+  class app_user <<table>> {
+    id, login, email
+    password_hash, role
+  }
+
+  class user_profile <<table>> {
+    user_id, avatar_path
+  }
+
+  class user_limits <<table>> {
+    user_id, daily_exports
+    max_file_bytes
+  }
+
+  class refresh_token <<table>> {
+    user_id, token_hash
+    expires_at
+  }
+
+  class daily_usage <<table>> {
+    bucket_key, usage_date
+    exports
+  }
+
+  class conversion <<table>> {
+    user_id / guest_key
+    format, bitrate, status
+  }
+
+  app_user "1" -- "1" user_profile
+  app_user "1" -- "1" user_limits
+  app_user "1" -- "0..*" refresh_token
+  app_user "1" -- "0..*" conversion
+  PostgreSQL o-- app_user
+  PostgreSQL o-- user_profile
+  PostgreSQL o-- user_limits
+  PostgreSQL o-- refresh_token
+  PostgreSQL o-- daily_usage
+  PostgreSQL o-- conversion
+}
+
+ApiClient ..> Nginx : /api
+Nginx --> ApiController
+Nginx --> AdminController : /api/admin
+JdbcTemplate --> PostgreSQL : SQL
+
+note right of App
+  Frontend написан на function components
+  и React hooks, а не на JS-классах.
+end note
+
+note right of AuthService
+  Один код отправляется через оба SMTP
+  последовательно: основной SMTP и Mailpit.
+end note
+
+note right of ConversionService
+  FFmpeg конвертирует и обрезает аудио.
+  yt-dlp используется для поддерживаемых сайтов.
+end note
+
+@enduml

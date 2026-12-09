@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api, clearAuth, saveAuth } from "./src/api.js";
+import { api, clearAuth, getTokens, saveAuth } from "./src/api.js";
 
 const formats = ["MP3", "WAV", "FLAC", "AAC", "OGG", "M4A"];
 const scenarios = [
@@ -239,6 +239,24 @@ export default function App() {
   const [authPending, setAuthPending] = useState(false);
   const [accountEmail, setAccountEmail] = useState(localStorage.getItem("converter_email") || "");
   const [role, setRole] = useState(localStorage.getItem("converter_role") || "");
+  const [toast, setToast] = useState(null);
+  const [profile, setProfile] = useState(null);
+  const [quota, setQuota] = useState(null);
+  const [profileLogin, setProfileLogin] = useState("");
+  const [avatarPreview, setAvatarPreview] = useState("");
+  const [adminUsers, setAdminUsers] = useState([]);
+  const [adminSearch, setAdminSearch] = useState("");
+  const [adminQuery, setAdminQuery] = useState("");
+  const [adminTotal, setAdminTotal] = useState(0);
+  const [adminHasMore, setAdminHasMore] = useState(false);
+  const [adminOffset, setAdminOffset] = useState(0);
+  const [adminLoadingMore, setAdminLoadingMore] = useState(false);
+  const [adminStats, setAdminStats] = useState(null);
+  const [systemStats, setSystemStats] = useState(null);
+  const [limitDrafts, setLimitDrafts] = useState({});
+  const [emailDrafts, setEmailDrafts] = useState({});
+  const toastTimerRef = useRef(null);
+  const avatarInputRef = useRef(null);
   const passwordStrength = getPasswordStrength(authPassword);
   const inputRef = useRef(null);
   const audioRef = useRef(null);
@@ -266,12 +284,43 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    refreshQuota().catch((quotaError) => notify(quotaError.message, "error"));
+    if (getTokens().access) loadProfile();
+  }, []);
+
+  useEffect(() => {
     if (authCodeTimer <= 0) return undefined;
     const id = window.setInterval(() => {
       setAuthCodeTimer((t) => (t <= 1 ? 0 : t - 1));
     }, 1000);
     return () => window.clearInterval(id);
   }, [authCodeTimer > 0]);
+
+  useEffect(() => {
+    if (profileOpen) loadProfile();
+  }, [profileOpen]);
+
+  useEffect(() => {
+    let objectUrl;
+    if (!profile?.avatarUrl) {
+      setAvatarPreview("");
+      return undefined;
+    }
+    let cancelled = false;
+    api("/api/profile/avatar")
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setAvatarPreview(objectUrl);
+      })
+      .catch((avatarError) => {
+        if (!cancelled) notify(avatarError.message, "error");
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [profile?.id, profile?.avatarUrl]);
 
   useEffect(() => {
     const track = scenarioTrackRef.current;
@@ -414,6 +463,11 @@ export default function App() {
       setError("Выберите аудиофайл в поддерживаемом формате.");
       return;
     }
+    const maxBytes = profile?.maxFileBytes || (role === "ADMIN" || accountEmail ? 150 * 1024 * 1024 : 50 * 1024 * 1024);
+    if (file.size > maxBytes) {
+      setError(`Файл превышает лимит ${maxBytes / 1024 / 1024} МБ для вашего тарифа.`);
+      return;
+    }
     setError("");
     setIsPlaying(false);
     setAudio({ file, url: URL.createObjectURL(file) });
@@ -421,18 +475,22 @@ export default function App() {
 
   async function fetchUrlAudio(url) {
     if (!url) return;
+    if (!accountEmail) {
+      setAuthOpen(true);
+      notify("Войдите в аккаунт, чтобы загрузить аудио по ссылке.", "error");
+      return;
+    }
     setError("");
     try {
-      const response = await fetch(url);
-      if (!response.ok) throw new Error("Не удалось загрузить аудио по ссылке.");
-      const blob = await response.blob();
-      if (!blob.type.startsWith("audio/")) throw new Error("Ссылка не ведёт на аудиофайл.");
+      const blob = await api("/api/source", { method: "POST", body: JSON.stringify({ url }) });
       const file = new File([blob], getExtension(url) ? `audio.${getExtension(url)}` : "audio", { type: blob.type });
       setError("");
       setAudio({ file, url: URL.createObjectURL(file) });
       setUrlPaste("");
+      notify("Аудиофайл загружен по ссылке.", "success");
     } catch (urlError) {
       setError(urlError.message || "Не удалось загрузить аудио по ссылке.");
+      notify(urlError.message || "Не удалось загрузить аудио по ссылке.", "error");
     }
   }
 
@@ -574,6 +632,44 @@ export default function App() {
     }
   }
 
+  function notify(message, type = "success") {
+    window.clearTimeout(toastTimerRef.current);
+    setToast({ message, type });
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4200);
+  }
+
+  async function sendAuthCode() {
+    setAuthError("");
+    try {
+      await api("/api/auth/email-code", {
+        method: "POST",
+        body: JSON.stringify({ email: authEmail }),
+      });
+      setAuthCodeVisible(true);
+      setAuthCodeTimer(60);
+      setAuthEmailConfirmed(false);
+      notify("Код подтверждения отправлен на почту.", "success");
+    } catch (requestError) {
+      setAuthError(requestError.message);
+      notify(requestError.message, "error");
+    }
+  }
+
+  async function verifyAuthCode() {
+    setAuthError("");
+    try {
+      await api("/api/auth/verify-code", {
+        method: "POST",
+        body: JSON.stringify({ email: authEmail, code: authCode }),
+      });
+      setAuthEmailConfirmed(true);
+      notify("Почта подтверждена.", "success");
+    } catch (requestError) {
+      setAuthError(requestError.message);
+      notify(requestError.message, "error");
+    }
+  }
+
   async function submitAuth(event) {
     event.preventDefault();
     setAuthError("");
@@ -585,9 +681,10 @@ export default function App() {
         if (authPassword !== authConfirmPassword) throw new Error("Пароли не совпадают.");
         const phoneDigits = authPhone.replace(/\D/g, "");
         if (phoneDigits.length < 10) throw new Error("Введите корректный номер телефона.");
+        if (!authEmailConfirmed) throw new Error("Подтвердите адрес электронной почты.");
       }
       const body = authMode === "register"
-        ? { login: authLogin, email: authEmail, phone: authPhone, password: authPassword }
+        ? { login: authLogin, email: authEmail, phone: authPhone, password: authPassword, verificationCode: authCode }
         : { email: authEmail, password: authPassword };
       const data = await api(`/api/auth/${authMode}`, {
         method: "POST",
@@ -596,24 +693,205 @@ export default function App() {
       saveAuth(data);
       setAccountEmail(data.email);
       setRole(data.role);
+      setProfile(null);
+      setAvatarPreview("");
       setAuthOpen(false);
       setAuthPassword("");
       setAuthConfirmPassword("");
       setAuthPhone("");
       setAuthLogin("");
       setAuthEmail("");
+      setAuthCode("");
+      setAuthEmailConfirmed(false);
+      await Promise.all([loadProfile(), refreshQuota()]);
+      notify(authMode === "register" ? "Аккаунт создан." : "Вы вошли в аккаунт.", "success");
     } catch (authRequestError) {
       setAuthError(authRequestError.message);
+      notify(authRequestError.message, "error");
     } finally {
       setAuthPending(false);
     }
   }
 
-  function logout() {
+  async function logout() {
+    const { refresh } = getTokens();
+    let revocationFailed = false;
+    try {
+      await api("/api/auth/logout", { method: "POST", body: JSON.stringify({ refreshToken: refresh }) });
+    } catch {
+      revocationFailed = true;
+    }
     clearAuth();
     setAccountEmail("");
     setRole("");
+    setProfile(null);
+    setAvatarPreview("");
     setProfileOpen(false);
+    refreshQuota().catch((quotaError) => notify(quotaError.message, "error"));
+    notify(revocationFailed ? "Выход выполнен на этом устройстве; сервер не подтвердил завершение сессии." : "Вы вышли из аккаунта.",
+      revocationFailed ? "error" : "success");
+  }
+
+  async function refreshQuota() {
+    const currentQuota = await api("/api/quota");
+    setQuota(currentQuota);
+    return currentQuota;
+  }
+
+  async function loadAdminUsers(search, visibleCount = 6) {
+    const encodedSearch = encodeURIComponent(search || "");
+    let page = await api(`/api/admin/users?search=${encodedSearch}&offset=0&limit=6`);
+    const users = [...page.users];
+    while (users.length < visibleCount && page.hasMore) {
+      page = await api(`/api/admin/users?search=${encodedSearch}&offset=${page.nextOffset}&limit=10`);
+      users.push(...page.users);
+    }
+    setAdminUsers(users);
+    setAdminTotal(page.total);
+    setAdminHasMore(page.hasMore);
+    setAdminOffset(page.nextOffset);
+  }
+
+  async function loadMoreAdminUsers() {
+    if (!adminHasMore || adminLoadingMore) return;
+    setAdminLoadingMore(true);
+    try {
+      const page = await api(`/api/admin/users?search=${encodeURIComponent(adminQuery)}&offset=${adminOffset}&limit=10`);
+      setAdminUsers((current) => [...current, ...page.users]);
+      setAdminTotal(page.total);
+      setAdminHasMore(page.hasMore);
+      setAdminOffset(page.nextOffset);
+    } finally {
+      setAdminLoadingMore(false);
+    }
+  }
+
+  async function searchAdminUsers(event) {
+    event.preventDefault();
+    const search = adminSearch.trim();
+    setAdminQuery(search);
+    try {
+      await loadAdminUsers(search);
+    } catch (adminError) {
+      notify(adminError.message, "error");
+    }
+  }
+
+  async function loadProfile() {
+    try {
+      const current = await api("/api/profile");
+      setProfile(current);
+      setProfileLogin(current.login);
+      setAccountEmail(current.email);
+      setRole(current.role);
+      if (current.role === "ADMIN") {
+        const [, stats, server] = await Promise.all([
+          loadAdminUsers(adminQuery, Math.max(adminUsers.length, 6)),
+          api("/api/admin/stats"),
+          api("/api/admin/system"),
+        ]);
+        setAdminStats(stats);
+        setSystemStats(server);
+      }
+    } catch (profileError) {
+      notify(profileError.message || "Не удалось загрузить профиль.", "error");
+    }
+  }
+
+  async function saveProfileLogin(event) {
+    event.preventDefault();
+    try {
+      const updated = await api("/api/profile/login", {
+        method: "PATCH",
+        body: JSON.stringify({ login: profileLogin }),
+      });
+      setProfile(updated);
+      setProfileLogin(updated.login);
+      notify("Логин обновлён.", "success");
+    } catch (profileError) {
+      notify(profileError.message, "error");
+    }
+  }
+
+  async function uploadAvatar(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const formData = new FormData();
+    formData.append("file", file);
+    try {
+      const updated = await api("/api/profile/avatar", { method: "POST", body: formData });
+      setProfile(updated);
+      const avatar = await api("/api/profile/avatar");
+      const nextPreview = URL.createObjectURL(avatar);
+      setAvatarPreview((previous) => {
+        if (previous) URL.revokeObjectURL(previous);
+        return nextPreview;
+      });
+      notify("Аватар обновлён.", "success");
+    } catch (profileError) {
+      notify(profileError.message, "error");
+    } finally {
+      event.target.value = "";
+    }
+  }
+
+  async function deleteAvatar() {
+    try {
+      const updated = await api("/api/profile/avatar", { method: "DELETE" });
+      setProfile(updated);
+      setAvatarPreview("");
+      notify("Аватар удалён.", "success");
+    } catch (profileError) {
+      notify(profileError.message, "error");
+    }
+  }
+
+  async function deleteAccount() {
+    if (!window.confirm("Удалить аккаунт без возможности восстановления?")) return;
+    try {
+      await api("/api/profile", { method: "DELETE" });
+      clearAuth();
+      setAccountEmail("");
+      setRole("");
+      setProfile(null);
+      setAvatarPreview("");
+      setProfileOpen(false);
+      refreshQuota().catch((quotaError) => notify(quotaError.message, "error"));
+      notify("Аккаунт удалён.", "success");
+    } catch (profileError) {
+      notify(profileError.message, "error");
+    }
+  }
+
+  async function saveUserLimits(user) {
+    const draft = limitDrafts[user.id] || {};
+    try {
+      await api(`/api/admin/users/${user.id}/limits`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          dailyExports: Number(draft.dailyExports ?? user.dailyExports ?? (user.role === "ADMIN" ? 0 : 50)),
+          maxFileBytes: Math.round(Number(draft.maxFileMb ?? user.maxFileBytes / 1024 / 1024) * 1024 * 1024),
+        }),
+      });
+      await loadProfile();
+      notify(`Лимиты для ${user.login} сохранены.`, "success");
+    } catch (adminError) {
+      notify(adminError.message, "error");
+    }
+  }
+
+  async function saveUserEmail(user) {
+    const email = emailDrafts[user.id] || user.email;
+    try {
+      await api(`/api/admin/users/${user.id}/email`, {
+        method: "PATCH",
+        body: JSON.stringify({ email }),
+      });
+      await loadProfile();
+      notify(`Email пользователя ${user.login} обновлён.`, "success");
+    } catch (adminError) {
+      notify(adminError.message, "error");
+    }
   }
 
   async function convertAudio() {
@@ -632,10 +910,17 @@ export default function App() {
     try {
       const result = await api("/api/convert", { method: "POST", body });
       await downloadConversion(result, audio.file.name, format);
+      notify("Конвертация завершена. Файл скачан.", "success");
     } catch (conversionError) {
       setError(conversionError.message || "Не удалось конвертировать файл.");
+      notify(conversionError.message || "Не удалось конвертировать файл.", "error");
     } finally {
       setIsConverting(false);
+      try {
+        await refreshQuota();
+      } catch (quotaError) {
+        notify(quotaError.message, "error");
+      }
     }
   }
 
@@ -672,7 +957,9 @@ export default function App() {
                 aria-label={accountEmail ? "Открыть профиль" : "Войти"}
                 title={accountEmail || "Войти"}
               >
-                <Icon name="user" size={17} />
+                {accountEmail && avatarPreview
+                  ? <img className="nav-avatar-image" src={avatarPreview} alt="" onError={() => setAvatarPreview("")} />
+                  : <Icon name="user" size={17} />}
                 {accountEmail && <span>Профиль</span>}
               </button>
               <button
@@ -790,15 +1077,20 @@ export default function App() {
                   <span className="button button-secondary browse-button"><Icon name="upload" size={15} /> Выбрать файл</span>
                   <small>MP3, WAV, FLAC, AAC, OGG и другие аудиоформаты</small>
                 </button>
-                <div className="url-paste">
+                <div
+                  className={`url-paste ${!accountEmail ? "url-locked" : ""}`}
+                  onClick={() => { if (!accountEmail) setAuthOpen(true); }}
+                  title={!accountEmail ? "Войдите в аккаунт для загрузки аудио по ссылке" : "Загрузить аудио по прямой ссылке"}
+                >
                   <input
                     type="url"
-                    placeholder="Вставьте ссылку на аудио…"
+                    placeholder={accountEmail ? "Вставьте ссылку на аудио…" : "Войдите, чтобы загрузить по ссылке"}
                     className="url-input"
+                    disabled={!accountEmail}
                     onChange={(event) => setUrlPaste(event.target.value)}
                     onKeyDown={(event) => { if (event.key === "Enter" && urlPaste) { event.preventDefault(); fetchUrlAudio(urlPaste); } }}
                   />
-                  <button className="button button-secondary url-button" type="button" disabled={!urlPaste} onClick={() => fetchUrlAudio(urlPaste)}>
+                  <button className="button button-secondary url-button" type="button" disabled={!accountEmail || !urlPaste} onClick={() => fetchUrlAudio(urlPaste)}>
                     <Icon name="arrow" size={14} />
                   </button>
                 </div>
@@ -961,23 +1253,29 @@ export default function App() {
             <div className="settings-divider" />
             <div className="setting-block quality-block">
               <div className="setting-label-row"><span className="setting-label">Битрейт</span><span className="setting-index">02 / КАЧЕСТВО</span></div>
-              <div className="quality-heading"><span>Качество звучания</span><strong><RollingNumber value={quality} /> <small>кбит/с</small></strong></div>
-              <input
-                className="quality-slider"
-                type="range"
-                min="96"
-                max="320"
-                step="1"
-                value={sliderSmooth}
-                onChange={(event) => {
-                  const v = Number(event.target.value);
-                  setSliderSmooth(v);
-                  setQuality(Math.round(v / 32) * 32);
-                }}
-                style={{ "--range-progress": `${((sliderSmooth - 96) / (320 - 96)) * 100}%` }}
-                aria-label="Битрейт аудио"
-              />
-              <div className="range-labels"><span>Компактный</span><span>Высокое качество</span></div>
+              {["WAV", "FLAC"].includes(format) ? (
+                <p className="quality-unavailable">Формат без потерь — битрейт не задаётся.</p>
+              ) : (
+                <>
+                  <div className="quality-heading"><span>Качество звучания</span><strong><RollingNumber value={quality} /> <small>кбит/с</small></strong></div>
+                  <input
+                    className="quality-slider"
+                    type="range"
+                    min="96"
+                    max="320"
+                    step="1"
+                    value={sliderSmooth}
+                    onChange={(event) => {
+                      const value = Number(event.target.value);
+                      setSliderSmooth(value);
+                      setQuality(value);
+                    }}
+                    style={{ "--range-progress": `${((sliderSmooth - 96) / (320 - 96)) * 100}%` }}
+                    aria-label="Битрейт аудио"
+                  />
+                  <div className="range-labels"><span>Компактный</span><span>Высокое качество</span></div>
+                </>
+              )}
             </div>
             <div className="settings-divider" />
             <div className="quota-card" aria-label="Лимиты конвертации">
@@ -986,15 +1284,17 @@ export default function App() {
                 <span className="guest-pill"><span /> {accountEmail ? "Аккаунт" : "Бесплатно"}</span>
               </div>
               <div className="quota-plan-grid">
-                <div className={`quota-plan ${accountEmail ? "" : "is-current"}`}>
+                <div className={`quota-plan ${!accountEmail ? "is-current" : ""}`}>
                   <span>Гость</span>
-                  <strong>10 <small>обработок / день</small></strong>
+                  <strong>{!accountEmail && quota ? quota.remainingExports : 5} <small>осталось / 5 в день</small></strong>
+                  {!accountEmail && quota && <span>Использовано сегодня: {quota.exportsUsed}</span>}
                   <span>до 50 МБ на файл</span>
                 </div>
                 <div className={`quota-plan ${accountEmail ? "is-current" : ""}`}>
-                  <span>После входа</span>
-                  <strong>150 <small>обработок / день</small></strong>
-                  <span>до 500 МБ в день</span>
+                  <span>{role === "ADMIN" ? "Администратор" : "Аккаунт"}</span>
+                  <strong>{role === "ADMIN" ? "∞" : (accountEmail && quota ? quota.remainingExports : (profile?.dailyExports ?? 50))} <small>{role === "ADMIN" ? "экспортов" : "осталось / день"}</small></strong>
+                  {accountEmail && quota && <span>Использовано сегодня: {quota.exportsUsed}</span>}
+                  <span>до {Math.round((accountEmail && quota ? quota.maxFileBytes : (profile?.maxFileBytes || 150 * 1024 * 1024)) / 1048576)} МБ на файл</span>
                 </div>
               </div>
             </div>
@@ -1196,18 +1496,20 @@ export default function App() {
                 <>
                   <input type="text" autoComplete="username" required placeholder="Логин" value={authLogin} onChange={(event) => setAuthLogin(event.target.value)} />
                   <div className="email-field">
-                    <input type="email" autoComplete="email" required placeholder="Email" value={authEmail} onChange={(event) => { setAuthEmail(event.target.value); setAuthEmailConfirmed(false); setAuthCodeVisible(false); }} />
-                    <button className="email-confirm-btn" type="button" disabled={!authEmail || authEmailConfirmed} onClick={() => { setAuthEmailConfirmed(true); setAuthCodeVisible(true); setAuthCodeTimer(30); }}>
-                      {authEmailConfirmed ? "✓" : "Подтвердить"}
+                    <input type="email" autoComplete="email" required placeholder="Email" value={authEmail} onChange={(event) => { setAuthEmail(event.target.value); setAuthEmailConfirmed(false); setAuthCodeVisible(false); setAuthCode(""); }} />
+                    <button className="email-confirm-btn" type="button" disabled={!authEmail || authEmailConfirmed} onClick={sendAuthCode}>
+                      {authEmailConfirmed ? "✓" : "Получить код"}
                     </button>
                   </div>
                   {authCodeVisible && (
                     <div className="code-field-wrap">
                       <div className="code-field">
-                        <input type="text" inputMode="numeric" placeholder="Код из письма" value={authCode} onChange={(event) => setAuthCode(event.target.value.replace(/\D/g, "").slice(0, 6))} />
-                        <button className="code-send-btn" type="button" disabled={authCode.length < 4} onClick={() => { setAuthCode(""); }}>Отправить</button>
+                        <input type="text" inputMode="numeric" placeholder="Код из письма" value={authCode} disabled={authEmailConfirmed} onChange={(event) => setAuthCode(event.target.value.replace(/\D/g, "").slice(0, 6))} />
+                        <button className="code-send-btn" type="button" disabled={authCode.length !== 6 || authEmailConfirmed} onClick={verifyAuthCode}>
+                          {authEmailConfirmed ? "✓" : "Проверить"}
+                        </button>
                       </div>
-                      <button className="code-resend" type="button" disabled={authCodeTimer > 0} onClick={() => setAuthCodeTimer(30)}>
+                      <button className="code-resend" type="button" disabled={authCodeTimer > 0} onClick={sendAuthCode}>
                         {authCodeTimer > 0 ? `Отправить код повторно (${authCodeTimer}с)` : "Отправить код повторно"}
                       </button>
                     </div>
@@ -1263,14 +1565,107 @@ export default function App() {
 
       {profileOpen && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setProfileOpen(false)}>
-          <section className="processing-modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="profile-title">
+          <section className={`processing-modal auth-modal profile-modal ${role === "ADMIN" ? "admin-profile-modal" : ""}`} role="dialog" aria-modal="true" aria-labelledby="profile-title">
             <button className="modal-close icon-button" type="button" onClick={() => setProfileOpen(false)} aria-label="Закрыть профиль"><Icon name="close" size={18} /></button>
             <span className="section-kicker">АККАУНТ</span>
             <h2 id="profile-title">Профиль</h2>
             <p className="profile-email">{accountEmail}</p>
             <p className="profile-role">{role === "ADMIN" ? "Администратор" : "Клиент"}</p>
+            <div className="profile-avatar-row">
+              <span className="profile-avatar">
+                {avatarPreview ? <img src={avatarPreview} alt="Аватар профиля" onError={() => setAvatarPreview("")} /> : <Icon name="user" size={24} />}
+              </span>
+              <div className="profile-avatar-actions">
+                <input ref={avatarInputRef} className="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadAvatar} />
+                <button className="button button-secondary profile-action" type="button" onClick={() => avatarInputRef.current?.click()}>
+                  {profile?.avatarUrl ? "Изменить аватар" : "Добавить аватар"}
+                </button>
+                {profile?.avatarUrl && <button className="text-button profile-remove-avatar" type="button" onClick={deleteAvatar}>Удалить</button>}
+              </div>
+            </div>
+            <form className="profile-login-form" onSubmit={saveProfileLogin}>
+              <label htmlFor="profile-login">Логин</label>
+              <div className="profile-login-controls">
+                <input id="profile-login" value={profileLogin} maxLength={32} onChange={(event) => setProfileLogin(event.target.value)} />
+                <button className="button button-secondary profile-action" type="submit">Сохранить</button>
+              </div>
+            </form>
+
+            {role === "ADMIN" && (
+              <section className="admin-panel" aria-label="Панель администратора">
+                <div className="admin-section-heading">
+                  <span className="section-kicker">ОБЗОР СЕРВЕРА</span>
+                  <button className="text-button" type="button" onClick={loadProfile}>Обновить</button>
+                </div>
+                <div className="admin-stat-grid">
+                  <div><span>Конвертаций всего</span><strong>{adminStats?.total ?? "—"}</strong></div>
+                  <div><span>Успешно / ошибки</span><strong>{adminStats ? `${adminStats.succeeded} / ${adminStats.failed}` : "—"}</strong></div>
+                  <div><span>Сегодня</span><strong>{adminStats?.today ?? "—"}</strong></div>
+                  <div><span>Активные задачи</span><strong>{systemStats?.activeTasks ?? "—"}</strong></div>
+                  <div><span>Загрузка CPU</span><strong>{systemStats ? `${systemStats.cpuPercent.toFixed(1)}%` : "—"}</strong></div>
+                  <div><span>ОЗУ сервера</span><strong>{systemStats ? `${Math.round(systemStats.usedMemoryBytes / 1048576)} / ${Math.round(systemStats.totalMemoryBytes / 1048576)} МБ` : "—"}</strong></div>
+                </div>
+                <span className="section-kicker admin-users-kicker">ПОЛЬЗОВАТЕЛИ</span>
+                <form className="admin-search-form" onSubmit={searchAdminUsers}>
+                  <input
+                    type="search"
+                    value={adminSearch}
+                    onChange={(event) => setAdminSearch(event.target.value)}
+                    placeholder="Поиск по логину или email"
+                    aria-label="Поиск пользователя по логину или email"
+                  />
+                  <button className="button button-secondary profile-action" type="submit">Найти</button>
+                </form>
+                <p className="admin-results-count">Найдено пользователей: {adminTotal}</p>
+                <div className="admin-users-list">
+                  {adminUsers.map((user) => {
+                    const draft = limitDrafts[user.id] || {};
+                    return (
+                      <article className="admin-user-card" key={user.id}>
+                        <div className="admin-user-heading"><strong>{user.login}</strong><span>{user.role}</span></div>
+                        <label>Email</label>
+                        <div className="admin-user-control admin-email-control">
+                          <input type="email" value={emailDrafts[user.id] ?? user.email} onChange={(event) => setEmailDrafts((current) => ({ ...current, [user.id]: event.target.value }))} />
+                          <button className="button button-secondary profile-action" type="button" onClick={() => saveUserEmail(user)}>Сменить</button>
+                        </div>
+                        <label>Экспортов в день {user.role === "ADMIN" ? "(безлимит)" : ""}</label>
+                        <div className="admin-user-control">
+                          <input type="number" min="0" max="100000" disabled={user.role === "ADMIN"} value={draft.dailyExports ?? (user.dailyExports ?? 50)} onChange={(event) => setLimitDrafts((current) => ({ ...current, [user.id]: { ...current[user.id], dailyExports: event.target.value } }))} />
+                          <span className="admin-unit">экспортов</span>
+                        </div>
+                        <label>Максимальный размер файла</label>
+                        <div className="admin-user-control">
+                          <input type="number" min="1" max="150" value={draft.maxFileMb ?? Math.round(user.maxFileBytes / 1048576)} onChange={(event) => setLimitDrafts((current) => ({ ...current, [user.id]: { ...current[user.id], maxFileMb: event.target.value } }))} />
+                          <span className="admin-unit">МБ</span>
+                        </div>
+                        <button className="button button-secondary profile-action admin-save-limits" type="button" onClick={() => saveUserLimits(user)}>Сохранить лимиты</button>
+                      </article>
+                    );
+                  })}
+                  {!adminUsers.length && <p className="admin-empty">{adminQuery ? "Пользователи не найдены." : "Пользователи появятся здесь после загрузки."}</p>}
+                </div>
+                {adminHasMore && (
+                  <button
+                    className="button button-secondary profile-action admin-load-more"
+                    type="button"
+                    disabled={adminLoadingMore}
+                    onClick={() => loadMoreAdminUsers().catch((adminError) => notify(adminError.message, "error"))}
+                  >
+                    {adminLoadingMore ? "Загрузка…" : "Показать еще 10 пользователей"}
+                  </button>
+                )}
+              </section>
+            )}
             <button className="text-button profile-logout" type="button" onClick={logout}>Выйти из аккаунта</button>
+            <button className="text-button profile-delete" type="button" onClick={deleteAccount}>Удалить аккаунт</button>
           </section>
+        </div>
+      )}
+      {toast && (
+        <div className={`toast-notification toast-${toast.type}`} role={toast.type === "error" ? "alert" : "status"}>
+          <span className="toast-indicator" />
+          <span>{toast.message}</span>
+          <button type="button" onClick={() => setToast(null)} aria-label="Закрыть уведомление"><Icon name="close" size={14} /></button>
         </div>
       )}
     </main>

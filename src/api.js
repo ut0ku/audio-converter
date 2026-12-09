@@ -3,7 +3,7 @@ const API_BASE = import.meta.env.VITE_API_URL || "";
 function guestKey() {
   let key = localStorage.getItem("converter_guest_key");
   if (!key) {
-    key = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+    key = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     localStorage.setItem("converter_guest_key", key);
   }
   return key;
